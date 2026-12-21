@@ -58,10 +58,10 @@
     "data:image/svg+xml;charset=utf-8," +
     encodeURIComponent(
       '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">' +
-      '<rect width="64" height="64" fill="#0b1220"/>' +
-      '<path d="M26 44V22l16-3v19" fill="none" stroke="#3d4f6f" stroke-width="2.6" ' +
-      'stroke-linecap="round"/><circle cx="23" cy="44" r="4" fill="#3d4f6f"/>' +
-      '<circle cx="39" cy="41" r="4" fill="#3d4f6f"/></svg>'
+      '<rect width="64" height="64" fill="#1c1c1f"/>' +
+      '<path d="M26 44V22l16-3v19" fill="none" stroke="#5c5c64" stroke-width="2.6" ' +
+      'stroke-linecap="round"/><circle cx="23" cy="44" r="4" fill="#5c5c64"/>' +
+      '<circle cx="39" cy="41" r="4" fill="#5c5c64"/></svg>'
     );
 
   function cover(url) {

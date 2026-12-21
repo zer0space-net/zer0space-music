@@ -161,6 +161,7 @@
     'queue.empty': 'Die Warteschlange ist leer.',
 
     'lang.toggle': 'Sprache wechseln',
+    'style.toggle': 'Seriös-Modus',
 
     'err.NO_SOURCE': 'Für diesen Song wurde keine abspielbare Quelle gefunden.',
     'err.UNKNOWN_TRACK': 'Dieser Song ist unbekannt.',
@@ -317,6 +318,7 @@
     'queue.empty': 'The queue is empty.',
 
     'lang.toggle': 'Switch language',
+    'style.toggle': 'Serious mode',
 
     'err.NO_SOURCE': 'No playable source was found for this song.',
     'err.UNKNOWN_TRACK': 'Unknown song.',

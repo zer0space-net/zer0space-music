@@ -234,7 +234,7 @@ async def index(request: Request) -> Response:
         # here to send them to, so point at the dashboard's front door.
         return HTMLResponse(
             "<!doctype html><meta charset=utf-8><title>zer0space Music</title>"
-            "<body style='background:#04070e;color:#e9eefa;font:16px system-ui;"
+            "<body style='background:#111113;color:#f3f3f4;font:16px system-ui;"
             "display:grid;place-items:center;height:100vh;margin:0'>"
             "<p>Bitte über das <a style='color:#2f7dfb' href='/'>zer0space Dashboard</a> "
             "anmelden.</p>",
@@ -271,8 +271,8 @@ async def manifest(request: Request) -> Response:
             "start_url": f"{base}/",
             "scope": f"{base}/",
             "display": "standalone",
-            "background_color": "#04070e",
-            "theme_color": "#04070e",
+            "background_color": "#111113",
+            "theme_color": "#111113",
             "orientation": "portrait-primary",
             "icons": [
                 {

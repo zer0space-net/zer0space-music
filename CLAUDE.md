@@ -169,6 +169,9 @@ the dashboard's tokens verbatim at the top; if those change, update these.
 The accent follows the dashboard automatically: `boot.js` reads the dashboard's
 own `localStorage['zs-theme']`, which works because the gateway serves this app
 from the same origin. Do not replace that with an API call or a query parameter.
+The style works the same way through `zs-style`: `serious` (default, grey-black, no
+starfield) or `color`. Its overrides are at the end of `music.css` and mirror the
+dashboard's `serious.css`.
 
 `[hidden] { display: none !important }` is declared before anything sets a
 `display` — several things here are toggled with `el.hidden`, and any rule

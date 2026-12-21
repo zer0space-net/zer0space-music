@@ -3,8 +3,9 @@
    A canvas rather than hundreds of DOM nodes: this runs on every page including
    the dashboard, where the browser already has plenty to lay out.
 
-   Three things keep it from being a battery tax:
+   Four things keep it from being a battery tax:
    - it stops entirely when the tab is hidden,
+   - it only runs in the colourful style; serious mode has no starfield,
    - it does not run at all under prefers-reduced-motion,
    - it caps the device pixel ratio at 2, because a 3x retina canvas costs 2.25x
      the fill rate for no visible gain on a field of 1 px dots. */
@@ -22,7 +23,11 @@
   var width = 0;
   var height = 0;
   var dpr = 1;
-  var running = true;
+
+  function wanted() {
+    return !document.hidden && document.documentElement.getAttribute('data-style') !== 'serious';
+  }
+  var running = wanted();
   var frame = null;
 
   function resize() {
@@ -92,10 +97,12 @@
     resizeTimer = window.setTimeout(resize, 160);
   });
 
-  document.addEventListener('visibilitychange', function () {
-    running = !document.hidden;
+  function sync() {
+    running = wanted();
     if (running) schedule();
-  });
+  }
+  document.addEventListener('visibilitychange', sync);
+  window.addEventListener('stylechange:zs', sync);
 
   resize();
   schedule();

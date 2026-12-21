@@ -11,7 +11,7 @@
   `base` is the gateway's mount prefix ("/music"). Every URL in here goes
   through it; a root-relative path would resolve against the dashboard.
 #}<!doctype html>
-<html lang="de" data-base="{{ base }}">
+<html lang="de" data-style="serious" data-base="{{ base }}">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
@@ -22,7 +22,7 @@
    locks; without the manifest an added-to-home-screen icon is just a
    bookmark that opens Safari. See docs/background-playback.md. #}
 <link rel="manifest" href="{{ base }}/manifest.webmanifest">
-<meta name="theme-color" content="#04070e">
+<meta name="theme-color" content="#111113">
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
@@ -37,7 +37,7 @@
    and forces a real network fetch instead of the stale-while-revalidate
    path serving yesterday's code for one more load. #}
 <link rel="stylesheet" href="{{ base }}/static/css/music.css?v={{ version }}">
-<script defer src="{{ base }}/static/js/boot.js?v={{ version }}"></script>
+<script src="{{ base }}/static/js/boot.js?v={{ version }}"></script>
 <script defer src="{{ base }}/static/js/starfield.js?v={{ version }}"></script>
 <script defer src="{{ base }}/static/js/i18n.js?v={{ version }}"></script>
 <script defer src="{{ base }}/static/js/api.js?v={{ version }}"></script>
@@ -66,6 +66,12 @@
         <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"><path d="M6 6l12 12M18 6 6 18"/></svg>
       </button>
     </div>
+
+    <button type="button" class="style-switch" role="switch" aria-checked="true" data-style-toggle
+            data-i18n-aria="style.toggle" aria-label="Seriös-Modus">
+      <span class="style-switch-track" aria-hidden="true"></span>
+      <span data-i18n="style.toggle">Seriös-Modus</span>
+    </button>
 
     <nav class="sidebar-nav" aria-label="Music">
       <a class="nav-item" href="#/home" data-route="home">
