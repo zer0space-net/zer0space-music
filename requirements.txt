@@ -4,12 +4,14 @@
 # no compiler. If a bump ever breaks that, switch the base image to
 # python:3.12-slim rather than adding gcc/musl-dev to the runtime image.
 
-fastapi==0.115.6
-uvicorn[standard]==0.34.0
+fastapi==0.168.4
+# Pinned next to FastAPI, which only sets a lower bound: security fixes land here.
+starlette==1.11.2
+uvicorn[standard]==0.58.0
 asyncpg==0.30.0
 httpx==0.28.1
 itsdangerous==2.2.0
-jinja2==3.1.5
+jinja2==3.1.6
 
 # The scraper. yt-dlp is pure Python and is the only dependency here that is
 # expected to be bumped often: it tracks a moving target, and a stale pin does
