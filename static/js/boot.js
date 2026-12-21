@@ -48,6 +48,11 @@
     document.documentElement.setAttribute('data-style', next);
     var meta = document.querySelector('meta[name="theme-color"]');
     if (meta) meta.setAttribute('content', next === 'color' ? '#04070e' : '#111113');
+    var icon = document.querySelector('link[rel="icon"]');
+    if (icon) {
+      icon.setAttribute('href', icon.getAttribute('href')
+        .replace(/icon(-serious)?\.svg$/, next === 'color' ? 'icon.svg' : 'icon-serious.svg'));
+    }
     document.querySelectorAll('[data-style-toggle]').forEach(function (node) {
       node.setAttribute('aria-checked', String(next === 'serious'));
     });
