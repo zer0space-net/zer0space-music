@@ -184,7 +184,21 @@
       esc(t('common.loading')) + '</p></div>';
   }
 
+  /* A slow answer must not paint over the page the listener has moved on to.
+     Resolves like `promise`, unless a newer navigation has started by then. */
+  var routeSeq = 0;
+  var STALE = {};
+
+  function current(promise) {
+    var seq = routeSeq;
+    return promise.then(
+      function (value) { if (seq !== routeSeq) throw STALE; return value; },
+      function (err) { throw seq !== routeSeq ? STALE : err; }
+    );
+  }
+
   function errorView(err) {
+    if (err === STALE) return;
     view.innerHTML = '<div class="empty"><h2>' + esc(I18N.tError(err.data || err)) + '</h2>' +
       '<button type="button" class="btn btn-ghost" id="retry">' + esc(t('common.retry')) + '</button></div>';
     var retry = document.getElementById('retry');
@@ -196,7 +210,7 @@
   async function viewHome() {
     loading();
     var data;
-    try { data = await API.home(); } catch (err) { return errorView(err); }
+    try { data = await current(API.home()); } catch (err) { return errorView(err); }
 
     var hour = new Date().getHours();
     var greetKey = hour < 11 ? 'home.goodMorning' : hour < 18 ? 'home.goodDay' : 'home.goodEvening';
@@ -240,7 +254,9 @@
 
   async function viewSearch(query) {
     var input = document.getElementById('search-input');
-    if (input && input.value !== query) input.value = query;
+    /* Not while typing: the query is trimmed, so writing it back would eat the
+       space between two words. */
+    if (input && input !== document.activeElement) input.value = query;
 
     if (!query) {
       view.innerHTML = '<div class="empty"><h2>' + esc(t('search.start')) + '</h2></div>';
@@ -248,7 +264,7 @@
     }
     loading();
     var data;
-    try { data = await API.search(query, 30); } catch (err) { return errorView(err); }
+    try { data = await current(API.search(query, 30)); } catch (err) { return errorView(err); }
 
     var empty = !(data.tracks.length || data.albums.length || data.artists.length);
     if (empty) {
@@ -272,7 +288,7 @@
   async function viewAlbum(id) {
     loading();
     var data;
-    try { data = await API.album(id); } catch (err) { return errorView(err); }
+    try { data = await current(API.album(id)); } catch (err) { return errorView(err); }
     remember(data.tracks);
 
     var sub = [
@@ -293,7 +309,7 @@
   async function viewArtist(id) {
     loading();
     var data;
-    try { data = await API.artist(id); } catch (err) { return errorView(err); }
+    try { data = await current(API.artist(id)); } catch (err) { return errorView(err); }
     remember(data.topTracks);
 
     var html = detailHead({
@@ -314,7 +330,7 @@
     loading();
     var data;
     try {
-      data = await API.catalogPlaylist(String(id).replace(/^dz/, ''));
+      data = await current(API.catalogPlaylist(String(id).replace(/^dz/, '')));
     } catch (err) { return errorView(err); }
     remember(data.tracks);
 
@@ -330,7 +346,7 @@
   async function viewLiked() {
     loading();
     var data;
-    try { data = await API.library(); } catch (err) { return errorView(err); }
+    try { data = await current(API.library()); } catch (err) { return errorView(err); }
     remember(data.liked);
 
     var html = detailHead({
@@ -350,7 +366,7 @@
   async function viewPlaylist(id) {
     loading();
     var data;
-    try { data = await API.playlist(id); } catch (err) { return errorView(err); }
+    try { data = await current(API.playlist(id)); } catch (err) { return errorView(err); }
     remember(data.tracks);
 
     var html = detailHead({
@@ -370,7 +386,7 @@
   async function viewLibrary() {
     loading();
     var data;
-    try { data = await API.library(); } catch (err) { return errorView(err); }
+    try { data = await current(API.library()); } catch (err) { return errorView(err); }
     remember(data.recent);
 
     var html = '<h1 class="greeting">' + esc(t('library.title')) + '</h1>';
@@ -435,7 +451,7 @@
   async function viewPodcasts() {
     loading();
     var data;
-    try { data = await API.podcasts(); } catch (err) { return errorView(err); }
+    try { data = await current(API.podcasts()); } catch (err) { return errorView(err); }
 
     var html = '<h1 class="greeting">' + esc(t('podcast.title')) + '</h1>';
     html += sectionHtml('podcast.subscriptions',
@@ -455,7 +471,7 @@
   async function viewPodcast(id) {
     loading();
     var data;
-    try { data = await API.podcastEpisodes(id); } catch (err) { return errorView(err); }
+    try { data = await current(API.podcastEpisodes(id)); } catch (err) { return errorView(err); }
     var tracks = data.episodes.map(function (ep) { return episodeToTrack(ep, data.title); });
     remember(tracks);
 
@@ -552,17 +568,18 @@
 
   // --- Playing from a view -------------------------------------------------
 
-  function visibleTracks() {
+  function visibleTracks(scope) {
     /* The order on screen is the order to play, so it is read back out of the
        DOM rather than kept in a parallel array that can drift from it. */
     return Array.prototype.map.call(
-      view.querySelectorAll('.track-row'),
+      (scope || view).querySelectorAll('.track-row'),
       function (row) { return trackByKey(row.dataset.track); }
     ).filter(Boolean);
   }
 
   function playFromRow(row) {
-    var tracks = visibleTracks();
+    /* Only this list: the home page shows several, and a song can be in two. */
+    var tracks = visibleTracks(row.closest('.tracks'));
     var index = tracks.findIndex(function (track) { return track.key === row.dataset.track; });
     if (index < 0) return;
     Player.playQueue(tracks, index, location.hash);
@@ -872,7 +889,7 @@
     var playlistId = (location.hash.match(/^#\/playlist\/(.+)$/) || [])[1];
     if (playlistId) {
       items.push({
-        label: t('playlist.removed'),
+        label: t('playlist.remove'),
         danger: true,
         action: async function () {
           try {
@@ -979,7 +996,8 @@
   view.addEventListener('keydown', function (event) {
     if (event.key !== 'Enter' && event.key !== ' ') return;
     var row = event.target.closest('.track-row');
-    if (!row) return;
+    /* The heart, the menu and the links inside a row answer for themselves. */
+    if (!row || event.target.closest('button, a')) return;
     event.preventDefault();
     playFromRow(row);
   });
@@ -1077,12 +1095,16 @@
     var parts = hash.split('/');
     return {
       name: parts[0],
-      arg: parts.slice(1).map(decodeURIComponent).join('/')
+      arg: parts.slice(1).map(function (part) {
+        try { return decodeURIComponent(part); } catch (err) { return part; }
+      }).join('/')
     };
   }
 
   async function route() {
     var target = parse();
+    var seq = ++routeSeq;
+    clearTimeout(searchTimer);
     closeContextMenu();
     store.visible.clear();
 
@@ -1104,12 +1126,15 @@
       case 'podcast': await viewPodcast(target.arg); break;
       default: await viewHome();
     }
+    if (seq !== routeSeq) return;
     refreshLikeButtons();
     markCurrentRow();
   }
 
   window.addEventListener('hashchange', function () {
-    if (!navigatingInternally) {
+    if (!navigatingInternally && location.hash === history[historyIndex - 1]) {
+      historyIndex -= 1;  // the browser's own back button
+    } else if (!navigatingInternally) {
       history = history.slice(0, historyIndex + 1);
       history.push(location.hash);
       historyIndex = history.length - 1;
@@ -1138,6 +1163,7 @@
 
   document.getElementById('search-form').addEventListener('submit', function (event) {
     event.preventDefault();
+    clearTimeout(searchTimer);
     location.hash = '#/search/' + encodeURIComponent(searchInput.value.trim());
   });
 
@@ -1244,7 +1270,9 @@
       if (saved && saved.state) Player.restore(saved.state);
     } catch (err) { /* no previous session */ }
 
-    if (!location.hash) location.hash = '#/home';
+    /* replaceState, because assigning the hash fires hashchange and would load
+       the home page twice. */
+    if (!location.hash) window.history.replaceState(null, '', '#/home');
     history = [location.hash];
     historyIndex = 0;
     await route();

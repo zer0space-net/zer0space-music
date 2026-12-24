@@ -60,10 +60,19 @@ def fail(status: int, code: str, message: str) -> JSONResponse:
     return JSONResponse({"error": message, "code": code}, status_code=status)
 
 
+async def read_body(request: Request, limit: int) -> bytes:
+    """The request body, refused as soon as it passes ``limit`` rather than after
+    all of it has been buffered."""
+    raw = bytearray()
+    async for chunk in request.stream():
+        raw += chunk
+        if len(raw) > limit:
+            raise ApiError(413, "BODY_TOO_LARGE", "Request body too large")
+    return bytes(raw)
+
+
 async def json_body(request: Request) -> dict[str, Any]:
-    raw = await request.body()
-    if len(raw) > MAX_BODY:
-        raise ApiError(413, "BODY_TOO_LARGE", "Request body too large")
+    raw = await read_body(request, MAX_BODY)
     if not raw:
         return {}
     try:
@@ -84,9 +93,7 @@ MAX_BACKUP_BODY = 8 * 1024 * 1024
 
 
 async def backup_body(request: Request) -> dict[str, Any]:
-    raw = await request.body()
-    if len(raw) > MAX_BACKUP_BODY:
-        raise ApiError(413, "BODY_TOO_LARGE", "Backup file too large")
+    raw = await read_body(request, MAX_BACKUP_BODY)
     if not raw:
         raise ApiError(400, "BAD_JSON", "Empty backup file")
     try:
@@ -501,7 +508,14 @@ async def media(request: Request, ticket: str) -> Response:
     source = await resolve.source_for(track)
     if source is None:
         return fail(404, "NO_SOURCE", "No playable source found for this track")
-    return await stream.relay(request, source)
+    response = await stream.relay(request, source)
+    if response.status_code == 410:
+        # The CDN refused a remembered URL. Resolve a new one and try once more.
+        await resolve.forget_url(track_key)
+        source = await resolve.source_for(track)
+        if source is not None:
+            response = await stream.relay(request, source)
+    return response
 
 
 # --- Library ----------------------------------------------------------------
@@ -675,9 +689,7 @@ async def api_import_csv(request: Request) -> dict[str, Any]:
     The playlist name comes from ?name=, which the client fills in from the
     uploaded file's name."""
     user = me(request)
-    raw = await request.body()
-    if len(raw) > MAX_BACKUP_BODY:
-        raise ApiError(413, "BODY_TOO_LARGE", "CSV file too large")
+    raw = await read_body(request, MAX_BACKUP_BODY)
     try:
         text = raw.decode("utf-8-sig")  # -sig: strips a BOM some spreadsheet exports add
     except UnicodeDecodeError:
@@ -752,7 +764,7 @@ async def api_played(request: Request) -> dict[str, str]:
     payload = await json_body(request)
     track = payload.get("track")
     if isinstance(track, dict):
-        await library.record_play(user, track, int(payload.get("seconds") or 0))
+        await library.record_play(user, track, library.number(payload.get("seconds")))
     return {"status": "ok"}
 
 
@@ -829,5 +841,5 @@ async def api_podcast_cover(request: Request, subscription_id: str) -> Response:
     return Response(
         content=body,
         media_type=content_type,
-        headers={"Cache-Control": "public, max-age=86400"},
+        headers={"Cache-Control": "private, max-age=86400", "X-Content-Type-Options": "nosniff"},
     )

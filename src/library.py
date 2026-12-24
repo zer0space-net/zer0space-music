@@ -12,6 +12,7 @@ liked song should not vanish from the UI because a catalogue lookup timed out.
 
 from __future__ import annotations
 
+import math
 from typing import Any
 
 from . import db
@@ -29,6 +30,16 @@ class LibraryError(Exception):
         self.message = message
 
 
+def number(value: Any, default: float = 0) -> float:
+    """``value`` as a finite number. Request bodies are free-form JSON, and a
+    string or NaN in a numeric field is a bad value, not a server error."""
+    try:
+        result = float(value)
+    except (TypeError, ValueError):
+        return default
+    return result if math.isfinite(result) else default
+
+
 def _track_key(track: dict[str, Any]) -> str:
     key = str(track.get("key") or "").strip()
     if not key or len(key) > 200:
@@ -36,11 +47,15 @@ def _track_key(track: dict[str, Any]) -> str:
     return key
 
 
-def _slim(track: dict[str, Any]) -> dict[str, Any]:
+def _slim(track: Any) -> dict[str, Any]:
     """Only the fields the UI renders. The client sends whatever it has; storing
     it verbatim would let a caller write unbounded JSON into our table."""
+    if not isinstance(track, dict):
+        raise LibraryError("BAD_TRACK", "A track must be an object")
     album = track.get("album") or None
-    artist = track.get("artist") or {}
+    artist = track.get("artist")
+    if not isinstance(artist, dict):
+        artist = {}
     return {
         "key": _track_key(track),
         "title": str(track.get("title") or "")[:300],
@@ -58,7 +73,7 @@ def _slim(track: dict[str, Any]) -> dict[str, Any]:
             if isinstance(album, dict)
             else None
         ),
-        "duration": max(0, min(int(track.get("duration") or 0), 24 * 3600)),
+        "duration": max(0, min(int(number(track.get("duration"))), 24 * 3600)),
         "cover": str(track.get("cover") or "")[:500],
         "explicit": bool(track.get("explicit")),
     }
@@ -240,7 +255,12 @@ async def import_backup(user_id: str, payload: dict[str, Any]) -> dict[str, Any]
         if not isinstance(entry, dict):
             continue
         tracks = entry.get("tracks")
-        if not isinstance(tracks, list) or not tracks:
+        if not isinstance(tracks, list):
+            continue
+        # Checked before the playlist exists, so one damaged entry in a
+        # hand-edited file cannot leave an empty playlist and a failed restore.
+        tracks = [t for t in tracks if isinstance(t, dict) and 0 < len(str(t.get("key") or "").strip()) <= 200]
+        if not tracks:
             continue
         restored = await create_playlist(
             user_id, str(entry.get("name") or "Imported playlist"), str(entry.get("description") or "")
@@ -322,20 +342,26 @@ async def _own(user_id: str, playlist_id: str) -> int:
 
 
 async def add_tracks(user_id: str, playlist_id: str, tracks: list[dict[str, Any]]) -> int:
+    """Append ``tracks`` and return how many were new to the playlist."""
     pid = await _own(user_id, playlist_id)
-    existing = await db.fetchval(
-        "SELECT COUNT(*) FROM playlist_track WHERE playlist_id = $1", pid
-    )
-    if existing + len(tracks) > MAX_PLAYLIST_TRACKS:
+    # Validated and deduplicated before anything is counted or written.
+    slims = {slim["key"]: slim for slim in map(_slim, tracks)}
+    present = {
+        row["track_key"]
+        for row in await db.fetch(
+            "SELECT track_key FROM playlist_track WHERE playlist_id = $1", pid
+        )
+    }
+    fresh = [slim for key, slim in slims.items() if key not in present]
+    if not fresh:
+        return 0
+    if len(present) + len(fresh) > MAX_PLAYLIST_TRACKS:
         raise LibraryError("TOO_MANY", "Playlist is full")
     position = await db.fetchval(
         "SELECT COALESCE(MAX(position), -1) + 1 FROM playlist_track WHERE playlist_id = $1",
         pid,
     )
-    rows = []
-    for offset, track in enumerate(tracks):
-        slim = _slim(track)
-        rows.append((pid, slim["key"], slim, position + offset))
+    rows = [(pid, slim["key"], slim, position + i) for i, slim in enumerate(fresh)]
     await db.executemany(
         """
         INSERT INTO playlist_track (playlist_id, track_key, track, position)
@@ -373,7 +399,7 @@ async def reorder(user_id: str, playlist_id: str, keys: list[str]) -> None:
 # --- History and state ------------------------------------------------------
 
 
-async def record_play(user_id: str, track: dict[str, Any], seconds: int = 0) -> None:
+async def record_play(user_id: str, track: dict[str, Any], seconds: float = 0) -> None:
     slim = _slim(track)
     await db.execute(
         """
@@ -383,7 +409,7 @@ async def record_play(user_id: str, track: dict[str, Any], seconds: int = 0) -> 
         user_id,
         slim["key"],
         slim,
-        max(0, min(int(seconds or 0), 24 * 3600)),
+        max(0, min(int(number(seconds)), 24 * 3600)),
     )
 
 
@@ -426,12 +452,14 @@ async def top_artists(user_id: str, limit: int = 12) -> list[dict[str, Any]]:
 
 async def save_state(user_id: str, state: dict[str, Any]) -> None:
     """Remember what is playing, so the phone can pick up where the desktop left off."""
-    queue = state.get("queue") or []
+    queue = state.get("queue")
+    if not isinstance(queue, list):
+        queue = []
     trimmed = {
         "track": _slim(state["track"]) if isinstance(state.get("track"), dict) else None,
-        "position": max(0.0, min(float(state.get("position") or 0), 24 * 3600)),
+        "position": max(0.0, min(number(state.get("position")), 24 * 3600)),
         "queue": [_slim(t) for t in queue[:200] if isinstance(t, dict)],
-        "index": max(0, min(int(state.get("index") or 0), 200)),
+        "index": max(0, min(int(number(state.get("index"))), 200)),
         "context": str(state.get("context") or "")[:200],
     }
     await db.execute(
@@ -460,13 +488,13 @@ async def prefs(user_id: str) -> dict[str, Any]:
 async def save_prefs(user_id: str, values: dict[str, Any]) -> dict[str, Any]:
     merged = await prefs(user_id)
     if "volume" in values:
-        merged["volume"] = max(0.0, min(float(values["volume"]), 1.0))
+        merged["volume"] = max(0.0, min(number(values["volume"], merged["volume"]), 1.0))
     if values.get("repeat") in ("off", "all", "one"):
         merged["repeat"] = values["repeat"]
     if "shuffle" in values:
         merged["shuffle"] = bool(values["shuffle"])
     if "crossfade" in values:
-        merged["crossfade"] = max(0, min(int(values["crossfade"]), 12))
+        merged["crossfade"] = max(0, min(int(number(values["crossfade"])), 12))
     await db.execute(
         """
         INSERT INTO user_prefs (user_id, prefs) VALUES ($1, $2)

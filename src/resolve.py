@@ -28,6 +28,7 @@ from .providers.base import ResolvedSource, Track
 
 # One in-flight extraction per track key, shared by every waiter.
 _inflight: dict[str, asyncio.Task[ResolvedSource | None]] = {}
+_background: set[asyncio.Task[None]] = set()
 
 # After this many consecutive failures a track stops being retried on every
 # play and is only re-attempted once its row ages out. Keeps a region-blocked
@@ -61,7 +62,6 @@ async def track_for_key(key: str) -> Track:
             album=deezer._album(album) if album else None,
             duration=int(cached.get("duration") or 0),
             cover=cached.get("cover") or "",
-            preview=cached.get("preview") or "",
             isrc=cached.get("isrc") or "",
         )
 
@@ -89,9 +89,8 @@ async def track_for_key(key: str) -> Track:
             ),
             "duration": track.duration,
             "cover": track.cover,
-            # The preview URL is part of what makes the fallback work, so it is
-            # cached with the rest rather than re-fetched when the scraper fails.
-            "preview": track.preview,
+            # No preview URL here: Deezer signs those for about 15 minutes, so
+            # _preview() asks for a new one when it needs it.
             "isrc": track.isrc,
         },
         ttl=7 * 24 * 3600,
@@ -183,6 +182,18 @@ async def _remember_failure_write(key: str, provider_id: str) -> None:
     )
 
 
+async def forget_url(key: str) -> None:
+    """Drop a stored URL the CDN no longer accepts, keeping the match itself.
+
+    Without this the same dead link is handed out until its own expiry, and every
+    retry the player makes fails in the same way.
+    """
+    try:
+        await db.execute("UPDATE track_source SET source_url = NULL WHERE track_key = $1", key)
+    except db.DatabaseUnavailable:
+        pass
+
+
 def _fresh(stored: dict | None) -> ResolvedSource | None:
     """A stored row that can be played as-is, if there is one."""
     if not stored or not stored.get("source_url"):
@@ -204,19 +215,23 @@ def _fresh(stored: dict | None) -> ResolvedSource | None:
     )
 
 
-def _preview(track: Track) -> ResolvedSource | None:
-    if not (config.PREVIEW_FALLBACK and track.preview):
+async def _preview(track: Track) -> ResolvedSource | None:
+    if not config.PREVIEW_FALLBACK:
+        return None
+    try:
+        current = await deezer.track(track.key.partition(":")[2])
+    except deezer.DeezerUnavailable:
+        return None
+    if current is None or not current.preview:
         return None
     return ResolvedSource(
-        url=track.preview,
+        url=current.preview,
         provider="preview",
         provider_id=track.key,
         mime="audio/mpeg",
         duration=30,
         headers={"User-Agent": config.USER_AGENT},
-        # Deezer's preview CDN links are long-lived; an hour is plenty and keeps
-        # the ticket from outliving a scraper that has since started working.
-        expires_at=time.time() + 3600,
+        expires_at=time.time() + 600,
     )
 
 
@@ -248,7 +263,7 @@ async def source_for(track: Track) -> ResolvedSource | None:
             and (datetime.now(timezone.utc) - updated).total_seconds() < FAILURE_COOLDOWN
         )
         if cooling:
-            return _preview(track)
+            return await _preview(track)
 
     # Collapse concurrent resolves of the same track into one extraction.
     task = _inflight.get(track.key)
@@ -262,7 +277,7 @@ async def source_for(track: Track) -> ResolvedSource | None:
     except Exception as err:  # noqa: BLE001
         print(f"[music] resolve failed for {track.key}: {err!r}")
         source = None
-    return source or _preview(track)
+    return source or await _preview(track)
 
 
 async def prefetch(keys: list[str]) -> None:
@@ -280,7 +295,10 @@ async def prefetch(keys: list[str]) -> None:
         stored = await _stored(key)
         if _fresh(stored) is not None:
             continue
-        asyncio.create_task(_swallow(source_for(track)))
+        # The loop holds only a weak reference to a task, so keep a real one.
+        task = asyncio.create_task(_swallow(source_for(track)))
+        _background.add(task)
+        task.add_done_callback(_background.discard)
 
 
 async def _swallow(coro) -> None:

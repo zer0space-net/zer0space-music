@@ -49,11 +49,12 @@
   }
   ApiError.prototype = Object.create(Error.prototype);
 
-  async function request(method, path, body, rawBody) {
+  async function request(method, path, body, rawBody, keepalive) {
     var options = {
       method: method,
       headers: { 'Accept': 'application/json' },
-      credentials: 'same-origin'
+      credentials: 'same-origin',
+      keepalive: !!keepalive
     };
     if (body !== undefined) {
       if (rawBody) {
@@ -164,7 +165,12 @@
 
     // --- Session continuity
     getState: function () { return request('GET', '/api/state'); },
-    saveState: function (state) { return request('POST', '/api/state', state); },
+    /* `leaving`: let the request outlive the page. Browsers cap such bodies at
+       64 kB; a longer queue goes out as an ordinary request instead of failing. */
+    saveState: function (state, leaving) {
+      var fits = leaving && new Blob([JSON.stringify(state)]).size < 60000;
+      return request('POST', '/api/state', state, false, fits);
+    },
     savePrefs: function (prefs) { return request('POST', '/api/prefs', prefs); },
 
     // --- Podcasts

@@ -25,7 +25,7 @@ permissions:
   contents: read
 
 jobs:
-  # There is no test suite yet, so this is what stands between a typo and a
+  # The test suite is small, so this is most of what stands between a typo and a
   # container that crash-loops on the cluster.
   check:
     runs-on: ubuntu-latest
@@ -51,6 +51,11 @@ jobs:
           MUSIC_SERVICE_TOKEN: ci-only-not-a-real-secret
           MUSIC_STREAM_SECRET: ci-only-not-a-real-secret
         run: python -c "from src.main import app; print(f'{len(app.routes)} routes registered')"
+
+      - name: Run the tests
+        env:
+          DB_HOST: 127.0.0.1
+        run: python -m unittest discover -s tests
 
       - name: Parse every Jinja template
         run: |

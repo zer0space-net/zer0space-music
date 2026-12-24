@@ -31,7 +31,7 @@ from fastapi import Request
 from fastapi.responses import JSONResponse, Response, StreamingResponse
 from itsdangerous import BadData, URLSafeTimedSerializer
 
-from . import config
+from . import config, netguard
 from .providers.base import ResolvedSource
 
 _TICKET_SALT = "zs.music.stream"
@@ -80,6 +80,8 @@ def client() -> httpx.AsyncClient:
             timeout=httpx.Timeout(connect=10.0, read=None, write=30.0, pool=10.0),
             limits=httpx.Limits(max_connections=64, max_keepalive_connections=16),
             follow_redirects=True,
+            # A podcast episode's URL is whatever its feed says it is.
+            transport=netguard.GuardedTransport(),
         )
     return _client
 
@@ -138,8 +140,14 @@ def _response_headers(upstream: httpx.Response, source: ResolvedSource) -> dict[
     # The CDN often serves audio as application/octet-stream or video/mp4, and a
     # phone decides whether to even try decoding from this header. The mime the
     # scraper determined from the actual format is the accurate one.
-    if source.mime:
-        out["content-type"] = source.mime
+    # Only ever as audio or video: a podcast feed names its own type, and calling
+    # an episode text/html would have us serve a page from the dashboard's origin.
+    for kind in (source.mime, out.get("content-type", "")):
+        if kind.lower().startswith(("audio/", "video/")):
+            out["content-type"] = kind
+            break
+    else:
+        out["content-type"] = "audio/mpeg"
     # Advertise range support even if the upstream was quiet about it — httpx
     # normalises HEAD/GET differences and Safari needs to see it before it will
     # render a seek bar.
@@ -163,7 +171,7 @@ async def relay(request: Request, source: ResolvedSource) -> Response:
             method, source.url, headers=_request_headers(request, source)
         )
         upstream = await client().send(upstream_request, stream=True)
-    except httpx.RequestError as err:
+    except (httpx.RequestError, httpx.InvalidURL) as err:
         print(f"[music] media upstream unreachable: {err!r}")
         return JSONResponse(
             {"error": "The audio source could not be reached", "code": "MEDIA_UNREACHABLE"},

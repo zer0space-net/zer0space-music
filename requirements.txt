@@ -21,4 +21,4 @@ jinja2==3.1.6
 #
 # The weekly job in .github/workflows/bump-ytdlp.yml opens a PR when a newer
 # release exists. If playback breaks across the board, bump this FIRST.
-yt-dlp==2026.8.19
+yt-dlp==2026.12.12

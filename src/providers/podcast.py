@@ -18,7 +18,7 @@ from dataclasses import dataclass, field
 
 import httpx
 
-from .. import config
+from .. import config, netguard
 
 _client: httpx.AsyncClient | None = None
 
@@ -30,6 +30,7 @@ def client() -> httpx.AsyncClient:
             timeout=httpx.Timeout(connect=8.0, read=15.0, write=8.0, pool=8.0),
             headers={"User-Agent": config.USER_AGENT},
             follow_redirects=True,
+            transport=netguard.GuardedTransport(),
         )
     return _client
 
@@ -50,6 +51,9 @@ _ITUNES_NS = "{http://www.itunes.com/dtds/podcast-1.0.dtd}"
 # "recent enough to pick something to listen to", and RSS feeds are
 # conventionally newest-first already.
 MAX_EPISODES = 200
+
+MAX_FEED_BYTES = 20 * 1024 * 1024
+MAX_IMAGE_BYTES = 10 * 1024 * 1024
 
 
 @dataclass(frozen=True)
@@ -132,25 +136,23 @@ async def fetch_image(url: str) -> tuple[bytes, str] | None:
     if not url:
         return None
     try:
-        response = await client().get(url)
-        response.raise_for_status()
-    except httpx.HTTPError:
+        body, content_type = await netguard.get_limited(client(), url, MAX_IMAGE_BYTES)
+    except (httpx.HTTPError, httpx.InvalidURL):
         return None
-    content_type = response.headers.get("content-type", "").split(";")[0].strip()
-    if not content_type.startswith("image/"):
+    # SVG is a document that can carry script, and this is served from our origin.
+    if not content_type.startswith("image/") or "svg" in content_type:
         return None
-    return response.content, content_type
+    return body, content_type
 
 
 async def fetch_feed(feed_url: str) -> Feed:
     try:
-        response = await client().get(feed_url)
-        response.raise_for_status()
-    except httpx.HTTPError as err:
+        body, _ = await netguard.get_limited(client(), feed_url, MAX_FEED_BYTES)
+    except (httpx.HTTPError, httpx.InvalidURL) as err:
         raise FeedUnavailable(f"Could not fetch the feed: {err}") from err
 
     try:
-        root = ET.fromstring(response.content)
+        root = ET.fromstring(body)
     except ET.ParseError as err:
         raise FeedUnavailable(f"Not a valid RSS feed: {err}") from err
 

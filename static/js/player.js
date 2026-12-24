@@ -67,6 +67,11 @@
     repeat: 'off',      // off | all | one
     shuffle: false,
     seeking: false,     // the user is dragging the scrubber
+    resolving: false,   // `track` is the new song, the element still has the old one
+    resumeAt: 0,        // seconds to start at once the element knows its duration
+    retriedAt: 0,
+    retried: false,     // the current track already got its one silent re-resolve
+    failures: 0,        // tracks in a row that would not play
     loadToken: 0        // guards against a slow load overwriting a newer one
   };
 
@@ -174,9 +179,17 @@
 
   // --- Loading a track -----------------------------------------------------
 
-  async function loadTrack(track, autoplay) {
+  async function loadTrack(track, autoplay, options) {
+    var isRetry = !!(options && options.retry);
     var token = ++state.loadToken;
+    /* Skipping never fires `pause`, so the outgoing song is counted here, while
+       state.track still names it. */
+    if (!isRetry && !state.resolving) reportPlay();
+    if (!isRetry) reported = null;
     state.track = track;
+    state.resolving = true;
+    state.retried = isRetry;
+    state.resumeAt = (options && options.at) || 0;
     render();
     el.player.dataset.state = 'loading';
 
@@ -185,11 +198,7 @@
       info = await API.stream(track.key);
     } catch (err) {
       if (token !== state.loadToken) return;
-      el.player.dataset.state = 'idle';
-      emit('error', err);
-      /* A track with no source must not stall the queue: in a 50-song playlist
-         one region-blocked song would otherwise end the listening session. */
-      if (state.queue.length > 1) next('auto');
+      skipBroken(err);
       return;
     }
     if (token !== state.loadToken) return;  // a newer track was picked meanwhile
@@ -202,6 +211,7 @@
 
     audio.src = info.url;
     audio.load();
+    state.resolving = false;
 
     if (autoplay) {
       try {
@@ -211,12 +221,33 @@
            user gesture. After that the element is "unlocked" and background
            track changes are allowed. Showing a paused player is the honest
            outcome — the listener taps once and everything after it works. */
+        if (token !== state.loadToken) return;
         el.player.dataset.state = 'paused';
         updateSessionState(false);
         return;
       }
     }
     prefetchAhead();
+  }
+
+  /* A track with no source must not stall the queue: in a 50-song playlist one
+     region-blocked song would otherwise end the listening session. But when
+     nothing plays any more (network gone, service down) stop, instead of racing
+     through the whole queue — forever, with repeat on. */
+  function skipBroken(err) {
+    state.resolving = false;
+    state.failures += 1;
+    emit('error', err);
+    if (state.failures < Math.min(5, state.order.length)) {
+      next('error');
+      return;
+    }
+    state.failures = 0;
+    audio.pause();
+    /* Nothing usable is loaded, so the play button has to resolve again. */
+    audio.removeAttribute('src');
+    el.player.dataset.state = 'paused';
+    updateSessionState(false);
   }
 
   function prefetchAhead() {
@@ -313,7 +344,12 @@
   }
 
   function play() {
-    if (!state.track) return;
+    if (!state.track || state.resolving) return;
+    /* A restored session shows its track without having a source yet. */
+    if (!audio.getAttribute('src')) {
+      loadTrack(state.track, true, { at: state.resumeAt });
+      return;
+    }
     audio.play().catch(function (err) { emit('error', { code: 'PLAY_BLOCKED', error: String(err) }); });
   }
 
@@ -368,16 +404,25 @@
   });
 
   audio.addEventListener('ended', function () {
+    if (state.resolving) return;  // the listener already picked something else
     reportPlay(true);
     next('auto');
   });
 
   audio.addEventListener('loadedmetadata', function () {
     el.total.textContent = fmt(audio.duration);
+    if (state.resumeAt > 0 && state.resumeAt < audio.duration - 5) {
+      audio.currentTime = state.resumeAt;
+    }
+    state.resumeAt = 0;
     updatePositionState(true);
   });
 
   audio.addEventListener('timeupdate', function () {
+    if (state.resolving) return;
+    /* Playing for a while proves the source good; an expiry later in the same
+       song then gets its own retry. */
+    if (audio.currentTime > 10 && !audio.paused) { state.failures = 0; }
     if (state.seeking) return;
     var duration = audio.duration;
     el.current.textContent = fmt(audio.currentTime);
@@ -389,18 +434,18 @@
   });
 
   audio.addEventListener('error', function () {
-    /* A 410 from the relay means the resolved URL expired between the ticket
-       being minted and the fetch. One silent re-resolve fixes it; a second
-       failure is real and the queue moves on. */
-    if (!state.track) return;
-    if (!state.track._retried) {
-      state.track._retried = true;
-      loadTrack(state.track, true);
+    /* Usually the ticket or the resolved URL expired. One silent re-resolve
+       fixes it and carries on where the song stopped; a second failure is real
+       and the queue moves on. */
+    if (!state.track || state.resolving || !audio.getAttribute('src')) return;
+    var at = audio.currentTime || state.resumeAt;
+    /* A retry that then played on past the resume point was a success. */
+    if (!state.retried || at > state.retriedAt + 30) {
+      state.retriedAt = at;
+      loadTrack(state.track, true, { retry: true, at: at });
       return;
     }
-    state.track._retried = false;
-    emit('error', { code: 'MEDIA_UNREACHABLE' });
-    if (state.queue.length > 1) next('auto');
+    skipBroken({ code: 'MEDIA_UNREACHABLE' });
   });
 
   // --- Play reporting and state persistence --------------------------------
@@ -409,7 +454,7 @@
 
   function reportPlay(finished) {
     var track = state.track;
-    if (!track) return;
+    if (!track || state.resolving) return;
     var seconds = Math.floor(audio.currentTime || 0);
     /* Only count a play once per track visit, and only past 20 seconds — the
        threshold keeps "recently played" free of songs that were skipped after
@@ -420,22 +465,27 @@
     API.played(track, seconds).catch(function () { /* history is not critical */ });
   }
 
-  on('trackchange', function () { reported = null; });
 
   var saveTimer = null;
+  var QUEUE_WINDOW = 200;  // what the server keeps
+
+  function saveState(leaving) {
+    clearTimeout(saveTimer);
+    if (!state.track) return;
+    /* The part of a long queue around the current song, not its beginning. */
+    var from = Math.max(0, Math.min(state.cursor - 20, state.order.length - QUEUE_WINDOW));
+    API.saveState({
+      track: state.track,
+      position: state.resumeAt || (state.resolving ? 0 : audio.currentTime || 0),
+      queue: state.order.slice(from, from + QUEUE_WINDOW).map(function (i) { return state.queue[i]; }),
+      index: state.cursor - from,
+      context: state.context
+    }, leaving).catch(function () { /* resume is a convenience, not a guarantee */ });
+  }
 
   function saveStateSoon() {
     clearTimeout(saveTimer);
-    saveTimer = setTimeout(function () {
-      if (!state.track) return;
-      API.saveState({
-        track: state.track,
-        position: audio.currentTime || 0,
-        queue: state.order.map(function (i) { return state.queue[i]; }).filter(Boolean),
-        index: state.cursor,
-        context: state.context
-      }).catch(function () { /* resume is a convenience, not a guarantee */ });
-    }, 2500);
+    saveTimer = setTimeout(function () { saveState(false); }, 2500);
   }
 
   on('queuechange', saveStateSoon);
@@ -443,10 +493,8 @@
   /* `visibilitychange` rather than `unload`: on iOS a tab is frozen or killed
      without ever firing unload, and pagehide is the only reliable last word. */
   document.addEventListener('visibilitychange', function () {
-    if (document.visibilityState === 'hidden') {
-      clearTimeout(saveTimer);
-      saveStateSoon();
-    }
+    /* Right now, not on a timer: a frozen page never runs it. */
+    if (document.visibilityState === 'hidden') saveState(true);
   });
 
   // --- Controls ------------------------------------------------------------
@@ -511,6 +559,8 @@
   document.addEventListener('keydown', function (event) {
     var tag = (event.target && event.target.tagName) || '';
     if (tag === 'INPUT' || tag === 'TEXTAREA' || event.target.isContentEditable) return;
+    /* Space on a focused button or link belongs to that control. */
+    if (event.code === 'Space' && (event.defaultPrevented || event.target.closest('button, a, [role="button"]'))) return;
     if (event.metaKey || event.ctrlKey || event.altKey) return;
 
     if (event.code === 'Space') { event.preventDefault(); toggle(); }
@@ -574,7 +624,14 @@
       state.cursor = Math.max(0, Math.min(saved.index || 0, state.order.length - 1));
       state.context = saved.context || '';
       state.track = saved.track;
+      state.resumeAt = Number(saved.position) || 0;
       render();
+      el.total.textContent = fmt(saved.track.duration);
+      el.current.textContent = fmt(state.resumeAt);
+      if (saved.track.duration) {
+        el.seek.value = String(Math.round((state.resumeAt / saved.track.duration) * 1000));
+        setFill(el.seek);
+      }
       updateSessionMetadata(saved.track);
       el.player.dataset.state = 'paused';
       emit('queuechange');
