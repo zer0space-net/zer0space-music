@@ -1185,6 +1185,7 @@
 
   function setSidebar(open) {
     sidebar.classList.toggle('is-open', open);
+    document.body.classList.toggle('nav-open', open);
     scrim.hidden = !open;
   }
   document.getElementById('sidebar-open').addEventListener('click', function () { setSidebar(true); });

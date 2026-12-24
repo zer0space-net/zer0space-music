@@ -956,6 +956,13 @@ button { font: inherit; color: inherit; }
   }
   .sidebar-scrim[hidden] { display: none; }
 
+  /* The bar would lie over the foot of the open menu and hide the way back to
+     the dashboard. The shell is its own stacking context, so the drawer's
+     z-index cannot win against it; the bar steps aside instead. */
+  .player { transition: transform 0.24s var(--ease), visibility 0.24s; }
+  .nav-open .player { transform: translateY(calc(100% + 16px)); visibility: hidden; }
+  .sidebar-foot { padding-bottom: calc(10px + env(safe-area-inset-bottom, 0px)); }
+
   .nav-arrows { display: none; }
   .view { padding: 16px 14px 30px; }
   .who { display: none; }
