@@ -67,6 +67,7 @@
     repeat: 'off',      // off | all | one
     shuffle: false,
     seeking: false,     // the user is dragging the scrubber
+    wanted: false,      // play once resolved? pause/play pressed meanwhile decide this
     resolving: false,   // `track` is the new song, the element still has the old one
     resumeAt: 0,        // seconds to start at once the element knows its duration
     retriedAt: 0,
@@ -190,8 +191,11 @@
     state.resolving = true;
     state.retried = isRetry;
     state.resumeAt = (options && options.at) || 0;
+    state.wanted = !!autoplay;
     render();
     el.player.dataset.state = 'loading';
+    /* "Playing" while the next song loads, so the lock screen offers pause. */
+    updateSessionState(state.wanted);
 
     var info;
     try {
@@ -213,7 +217,10 @@
     audio.load();
     state.resolving = false;
 
-    if (autoplay) {
+    if (!state.wanted) {
+      el.player.dataset.state = 'paused';
+      updateSessionState(false);
+    } else {
       try {
         await audio.play();
       } catch (err) {
@@ -344,7 +351,13 @@
   }
 
   function play() {
-    if (!state.track || state.resolving) return;
+    if (!state.track) return;
+    if (state.resolving) {
+      state.wanted = true;
+      el.player.dataset.state = 'loading';
+      updateSessionState(true);
+      return;
+    }
     /* A restored session shows its track without having a source yet. */
     if (!audio.getAttribute('src')) {
       loadTrack(state.track, true, { at: state.resumeAt });
@@ -353,10 +366,19 @@
     audio.play().catch(function (err) { emit('error', { code: 'PLAY_BLOCKED', error: String(err) }); });
   }
 
-  function pause() { audio.pause(); }
+  function pause() {
+    audio.pause();
+    /* Between two songs there is nothing to pause yet; without this the next
+       one would start anyway a moment later. */
+    if (state.resolving) {
+      state.wanted = false;
+      el.player.dataset.state = 'paused';
+      updateSessionState(false);
+    }
+  }
 
   function toggle() {
-    if (audio.paused) play(); else pause();
+    if (state.resolving ? !state.wanted : audio.paused) play(); else pause();
   }
 
   function seekBy(delta) {
